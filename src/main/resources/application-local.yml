@@ -1,0 +1,130 @@
+spring:
+  config:
+    # secrets live in ./application-secret.yml (git-ignored, working directory = project root)
+    import: optional:file:./application-secret.yml
+  datasource:
+    url: jdbc:mysql://localhost:3306/mail_fetcher?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false&useUnicode=true
+    username: root
+    password: ${db.password}
+mailfetcher:
+  workspace: ./workspace
+  management:
+    api-key: ${MAILFETCHER_API_KEY:local-dev-key}
+  jobs:
+    - name: dfs-invoice
+      cron: "0 */1 * ? * *"
+      source:
+        protocol: IMAP
+        host: mail.sghasia.com.vn
+        port: 993
+        ssl: true
+        username: dit-uat@sghasia.com.vn
+        password: ${dfs.imap.password}
+        folders: [ INBOX ]
+        batch-size: 50
+      processor:
+        # DFS plugin: CSV master data route + invoice route (rules below, then PDF checks)
+        type: dfs
+        rules:
+          - type: has-attachment
+            reject-code: Mail_contains_no_attachment_at_all
+            params:
+              # signature images alone do not count as an attachment (DPP "bypassAttachments")
+              ignored: png,jpg,jpeg
+          - type: required-extension
+            reject-code: Mail_contains_no_pdf
+            params:
+              extension: pdf
+          - type: allowed-extensions
+            reject-code: Mail_contains_pdf_and_other_attachments_that_are_not_pdf
+            params:
+              extensions: pdf
+              ignored: png,jpg,jpeg
+        handlers:
+          pdf: save-to-directory
+        settings:
+          output-dir: ./workspace/dfs/incoming
+          save-eml: true
+          signal:
+            enabled: true
+            extension: fetched
+          pdf:
+            # DPP config value; '&' is allowed on purpose
+            special-characters: "#,$,@,!,%,^"
+          master-data:
+            enabled: true
+            output-dir: ./workspace/dfs/masterdata
+            extensions: csv
+      archive:
+        enabled: true
+        succeed-folder: SUCCEED
+        business-folder: FAIL_BUSINESS
+        technical-folder: FAIL_TECHNICAL
+      cleanup:
+        enabled: true
+        cron: "0 0 2 * * ?"
+        retention-days: 90
+        dry-run: true
+        max-folders-per-run: 0
+      notification:
+        enabled: true
+        url: http://192.168.51.226:8096/api/email/send?origin=dpp
+        group: DFS
+        contact-emails: vy.vo@sgh.asia
+        cc-recipients: vy.vo@sgh.asia
+        technical:
+          profile: DPP Exception
+          subject: "[DFS] Exception at Mail Fetcher"
+          recipients: vy.vo@sgh.asia
+        bounces:
+          Mail_contains_no_attachment_at_all:
+            profile: DFS Email Contains No Attachment At All
+            subject: DFS Email Contains No Attachment At All
+          Mail_contains_no_pdf:
+            profile: DFS Mail Contains No PDF
+            subject: Mail_contains_no_pdf
+          Mail_contains_pdf_and_other_attachments_that_are_not_pdf:
+            profile: DFS Email Contains PDF And Other Attachments That Are Not PDF
+            subject: DFS Email Contains PDF And Other Attachments That Are Not PDF
+          # PDF checks of the dfs processor; codes and profiles (typos included) as in DPP config-project.json
+          Mai_contains_pdf_but_pdf_has_special_characters:
+            profile: DFS Emai Contains PDF But PDF Has Special Characters
+            subject: DFS Emai Contains PDF But PDF Has Special Characters
+          Mai_contains_pdf_but_pdf_is_empty:
+            profile: DFS Emai Contains PDF But PDF Is Empty
+            subject: DFS Emai Contains PDF But PDF Is Empty
+          Mai_contains_pdf_but_pdf_is_password_protected:
+            profile: DFS Emai Contains PDF But PDF Has Password Protected
+            subject: DFS Emai Contains PDF But PDF Has Password Protected
+          Mai_contains_pdf_but_pdf_is_invalid:
+            profile: DFS Emai Contains PDF But PDF Is Invalid
+            subject: DFS Emai Contains PDF But PDF Is Invalid
+
+    # Takes every .pdf attachment and saves it, no validation. Other attachments are ignored; a mail without a PDF
+    # is REJECTED (archived to FAIL_BUSINESS, no bounce because notification is off).
+    # Fill in the mailbox (PDF_IMAP_HOST / PDF_IMAP_USER, and pdf.imap.password in application-secret.yml),
+    # then set enabled: true and restart.
+    - name: pdf-only
+      enabled: false
+      cron: "0 */5 * ? * *"
+      source:
+        protocol: IMAP
+        host: ${PDF_IMAP_HOST:mail.sghasia.com.vn}
+        port: 993
+        ssl: true
+        username: ${PDF_IMAP_USER:change-me@example.com}
+        password: ${pdf.imap.password:change-me}
+        folders: [ INBOX ]
+        batch-size: 50
+      processor:
+        type: attachment-collector
+        rules: []
+        handlers:
+          pdf: save-to-directory
+        settings:
+          # PDFs end up in <output-dir>/data/<yyyyMMdd_HHmmssSSS>/<yyyyMMdd_HHmmssSSS>_001_<name>.pdf
+          output-dir: ./workspace/pdf-only/incoming
+      archive:
+        enabled: true
+      notification:
+        enabled: false

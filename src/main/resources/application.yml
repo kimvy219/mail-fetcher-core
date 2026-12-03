@@ -1,0 +1,59 @@
+server:
+  port: 8120
+  shutdown: graceful
+
+spring:
+  profiles:
+    active: local
+  application:
+    name: mail-fetcher-core
+  lifecycle:
+    # a running mail job finishes its current mail before the scheduler shuts down
+    timeout-per-shutdown-phase: 2m
+  datasource:
+    url: ${DB_URL:jdbc:mysql://localhost:3306/mail_fetcher?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC}
+    username: ${DB_USERNAME:mail_fetcher}
+    password: ${DB_PASSWORD:}
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+  http:
+    client:
+      # RestClient used for notifications (generic-email-sender)
+      connect-timeout: 5s
+      read-timeout: 30s
+  quartz:
+    job-store-type: jdbc
+    jdbc:
+      initialize-schema: never   # QRTZ_* tables are created by Liquibase
+    wait-for-jobs-to-complete-on-shutdown: true
+    overwrite-existing-jobs: false
+    properties:
+      org.quartz.scheduler.instanceName: mail-fetcher-core
+      org.quartz.scheduler.instanceId: AUTO
+      org.quartz.scheduler.skipUpdateCheck: true
+      org.quartz.threadPool.threadCount: 5
+      org.quartz.jobStore.driverDelegateClass: org.quartz.impl.jdbcjobstore.StdJDBCDelegate
+      org.quartz.jobStore.tablePrefix: QRTZ_
+      org.quartz.jobStore.isClustered: true
+      org.quartz.jobStore.clusterCheckinInterval: 20000
+      org.quartz.jobStore.misfireThreshold: 60000
+      org.quartz.jobStore.acquireTriggersWithinLock: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+logging:
+  level:
+    com.sgh.mailfetcher: INFO
+
+mailfetcher:
+  workspace: ${MAILFETCHER_WORKSPACE:./workspace}
+  default-zone: Asia/Ho_Chi_Minh
+  management:
+    # REST API /api/** is rejected while no key is configured
+    api-key: ${MAILFETCHER_API_KEY:}
+  # jobs are defined per environment, see application-local.yml for an example
+  jobs: []
